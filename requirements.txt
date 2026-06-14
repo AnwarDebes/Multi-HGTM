@@ -1,0 +1,7 @@
+numpy>=1.21
+scipy>=1.7
+scikit-learn>=1.0
+# Graph towers additionally need a CUDA device and:
+#   pycuda>=2022.1
+#   HierarchicalGraphTsetlinMachine  (the HGTM project; set HGTM_PATH or install)
+# The tabular reference path and the fusion head run on NumPy alone.

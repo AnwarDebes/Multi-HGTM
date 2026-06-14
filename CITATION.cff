@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Multi-HGTM, please cite it as below."
+title: "Multi-HGTM: a Multi-View Hierarchical Graph Tsetlin Machine"
+authors:
+  - family-names: "Anwar"
+    affiliation: "University of Agder"
+version: 0.1.0
+date-released: 2026-06-13
+license: MIT
+repository-code: "https://github.com/AnwarDebes/Multi-HGTM"
+keywords:
+  - Tsetlin Machine
+  - Graph Tsetlin Machine
+  - multi-view learning
+  - multimodal fusion
+  - interpretability
+  - neuro-symbolic
+abstract: >
+  Multi-HGTM processes each view of an input with its own Graph Tsetlin Machine
+  tower and fuses the towers' clause-firing patterns with an interpretable
+  Tsetlin head that learns cross-view conjunctive rules. It supports missing-view
+  inference and per-view attribution, and trains where depth-stacked Tsetlin
+  Machines do not because every tower is supervised by the label.

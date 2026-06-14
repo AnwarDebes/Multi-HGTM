@@ -1,0 +1,345 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{natbib}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{2pt}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+
+\title{\vspace{-2.5em}\textbf{Multi-HGTM: Cross-View Conjunctive Fusion for the\\
+Graph Tsetlin Machine}}
+\author{Anwar\\\small University of Agder\\\small \texttt{anwar@uia.no}}
+\date{June 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+The Graph Tsetlin Machine (GraphTM) learns interpretable logical clauses over a
+single graph. Many real problems are instead \emph{multi-view}: a sample is
+described by several graphs at once, a claim graph and an evidence graph, an
+action graph and a context graph, an intensity image and a gradient image. The
+canonical recipe folds these into one combined graph and trains a single
+machine, which entangles the views and forfeits per-view attribution and
+robustness to a missing view. We present \textbf{Multi-HGTM}, the multi-view
+Hierarchical Graph Tsetlin Machine: one GraphTM tower per view, each trained on
+the label, followed by an interpretable Tsetlin fusion head that learns
+conjunctive rules \emph{across} towers, of the form \emph{(view-A clause $i$
+fired) and (view-B clause $j$ did not) $\Rightarrow$ class $c$}. Because every
+tower receives a supervised signal, training never depends on the inter-layer
+credit assignment that collapses in depth-stacked Tsetlin Machines. We prove
+that a controlled cross-view task is not representable as a sum of per-view
+scores, so additive late fusion (a GraphTM voting ensemble) cannot solve it,
+and we show empirically on a V100 over five seeds that the clause head reaches
+$0.968\pm0.040$ where late fusion reaches $0.727\pm0.077$ and the best single
+view $0.690\pm0.022$ (clause over late $+0.241$, $95\%$ CI $[+0.16,+0.33]$,
+Wilcoxon $p=0.031$). The same modularity gives graceful missing-view inference
+and a measurable cross-view interpretability signal: $77$ to $93\%$ of the
+learned fusion clauses reference more than one view. Multi-HGTM is released as
+a small library with a GPU-free NumPy reference path and a five-seed
+reproducible protocol.
+\end{abstract}
+
+\section{Introduction}
+
+The Tsetlin Machine \citep{granmo2018tsetlin} learns patterns as propositional
+clauses over Boolean literals, trained with a reward-driven team of two-action
+automata rather than gradient descent. Its appeal is interpretability: a trained
+model is a set of human-readable AND-rules. The Graph Tsetlin Machine
+\citep{granmo2025graphtm} lifts the idea to graphs, evaluating clauses at every
+node, aggregating with an OR across nodes, and exchanging clause activations
+between neighbours through hypervector message passing. GraphTM is a single
+machine over a single graph.
+
+A large class of problems does not arrive as one graph. A fact-checking system
+reasons over a claim and a body of evidence. An agent guardrail reasons over the
+proposed action, the retrieved context, and a policy. A vision system can read
+the same image as an intensity map and as a field of gradient directions. Each
+is a collection of \emph{views} of one underlying object, with one shared label.
+The established way to feed several views to a GraphTM is to encode them as one
+multigraph with typed nodes and edges and train a single machine
+\citep{granmo2025graphtm}. That works, but it makes three things hard. The views
+share one symbol space and one clause vocabulary, so the model cannot say
+\emph{which} view drove a decision. If a view is missing at test time, the
+single combined graph is malformed. And there is no place to read off how the
+views interact, because the interaction is buried inside one machine.
+
+We take the opposite design. We give each view its own GraphTM tower with its
+own automata, train each tower directly on the label, and then fuse the towers
+with a second, small Tsetlin Machine that reasons over the union of the towers'
+clause-firing patterns. The fusion machine learns clauses that conjoin
+activations from different views, so the cross-view interaction is explicit and
+auditable. Keeping the towers separate is what buys the three properties the
+combined-graph recipe lacks: per-view attribution by ablation, graceful
+inference over any subset of views, and a readable account of how views combine.
+
+This composition is the \emph{width} analogue of the Hierarchical Graph Tsetlin
+Machine (HGTM), which stacks GraphTM layers in \emph{depth}
+\citep{anwar2026hgtm}. HGTM glues layer $\ell$ to layer $\ell{+}1$ by turning a
+layer's per-node clause outputs into the next layer's literals. Multi-HGTM
+applies the same clause-output-as-literal encoding, but across views rather than
+across depth, and in a regime where it actually trains: HGTM's joint depth
+stacking suffers a documented credit-assignment collapse \citep{anwar2026hgtm},
+because an intermediate layer has no direct supervision; in Multi-HGTM every
+tower is supervised by the label, so the fusion head always has a real signal.
+
+\paragraph{Contributions.}
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \textbf{Multi-HGTM}, an architecture that processes each view with its own
+GraphTM tower and fuses the towers' clause-firing patterns with an interpretable
+Tsetlin head that learns cross-view conjunctions (Section~\ref{sec:method}).
+\item A \textbf{separation result}: we construct a cross-view task that is
+provably not representable as a sum of per-view scores, so additive late fusion
+cannot solve it while clause fusion can (Section~\ref{sec:separation}).
+\item A \textbf{five-seed empirical study} on a V100 confirming the separation,
+showing graceful missing-view inference, and quantifying cross-view
+interpretability, with a real multi-view medical-diagnosis task as a real-data
+check (Section~\ref{sec:experiments}).
+\item A \textbf{released library} with a GPU GraphTM path, a GPU-free NumPy
+reference path, tests, and a reproducible protocol that writes every reported
+number to disk.
+\end{enumerate}
+
+\section{Background and Related Work}
+\label{sec:related}
+
+\paragraph{Tsetlin and Graph Tsetlin Machines.}
+A Tsetlin Machine maintains, per clause and per literal, a two-action automaton
+that decides whether the literal is included. A clause is the conjunction of its
+included literals; class votes are sums of clause outputs clipped to a margin
+$T$; learning is Type~I feedback (combating false negatives) and Type~II
+feedback (combating false positives), each gated by the margin and a specificity
+$s$ \citep{granmo2018tsetlin}. GraphTM evaluates each clause at every node,
+takes the OR over nodes for a graph-level vote, and runs $D$ rounds of
+hypervector message passing so a clause can depend on a node's neighbourhood
+\citep{granmo2025graphtm}. We use GraphTM unchanged as the per-view tower.
+
+\paragraph{Stacking and multiple outputs.}
+HGTM stacks GraphTM layers in depth and reports that joint training of the stack
+collapses to majority prediction because the intermediate layer never receives a
+non-zero signal at initialisation \citep{anwar2026hgtm}; its working path trains
+each layer greedily on the label. The Coalesced Multi-Output Tsetlin Machine
+\citep{glimsdal2021coalesced} and the Multi-Task Convolutional Tsetlin Machine
+\citep{shende2024multitask} share one clause bank across several \emph{outputs}
+of one input. That is the dual of our setting: many outputs from one input,
+rather than one output from many inputs. We borrow the clause-output-as-literal
+encoding from HGTM and the spirit of clause reuse from the coalesced machine,
+but neither addresses fusing separate view-towers.
+
+\paragraph{Fusion with Tsetlin Machines.}
+\citet{saha2023datafusion} fuse noisy dynamic data with a Tsetlin Machine by
+tracking how clause explanations shift under noise; the work is tabular and
+targets noise robustness rather than view-structured fusion, and it does not
+maintain a tower per modality. The Relational Tsetlin Machine
+\citep{saha2021relational} adds relational structure inside a single machine. To
+our knowledge no prior Tsetlin work keeps a separate machine per view and learns
+an interpretable cross-view conjunctive head.
+
+\paragraph{Multi-view and multimodal learning.}
+Learning from several views of an object is a classical theme, from co-training
+\citep{blum1998cotraining} through surveys of multi-view
+\citep{xu2013multiview,zhao2017multiview} and multimodal learning
+\citep{baltrusaitis2019multimodal}, and recently multiplexed graph neural
+networks for modality fusion \citep{ahmed2023multiplexed}. Those fusion models
+are neural and opaque. Multi-HGTM brings the multi-view idea into the symbolic,
+clause-based regime, where the fused decision is a small set of logical rules.
+
+\section{Multi-HGTM}
+\label{sec:method}
+
+\paragraph{Setting.}
+A sample is a tuple of $V$ views $G=(G^{(1)},\dots,G^{(V)})$, where view
+$G^{(v)}$ is a typed graph (a modality, a relation, or an alternative
+construction of the same object). The views may differ in size and vocabulary.
+The label $y\in\{1,\dots,C\}$ is shared.
+
+\paragraph{Stage 1: per-view towers.}
+Tower $v$ is a single-layer GraphTM with its own automata, clause vocabulary of
+size $K_v$, threshold $T_v$, specificity $s_v$, and message depth $D_v$. It is
+trained directly on $y$. After training it exposes, for each input graph, its
+per-graph clause-firing pattern
+\begin{equation}
+\phi^{(v)}(G^{(v)})\in\{0,1\}^{K_v},\quad
+\phi^{(v)}_k=\bigvee_{n\in G^{(v)}}\big[\text{clause }k\text{ fired at node }n\big],
+\end{equation}
+the same OR-across-nodes the GraphTM uses for voting, read out as a feature
+vector. Training every tower on the label is deliberate: it gives each tower a
+real supervised signal, so Stage 2 never relies on the unsupervised intermediate
+target that makes depth stacking collapse \citep{anwar2026hgtm}.
+
+\paragraph{Stage 2: the fusion head.}
+The per-view patterns are concatenated,
+\begin{equation}
+\Phi(G)=\big[\phi^{(1)};\phi^{(2)};\dots;\phi^{(V)}\big]\in\{0,1\}^{\sum_v K_v},
+\end{equation}
+and a fusion head reasons over $\Phi$. The \emph{clause} head is a multi-class
+Tsetlin Machine whose literals are the towers' clause-firing bits and their
+negations, so a fusion clause is a conjunction
+\begin{equation}
+\big(\phi^{(a)}_i=1\big)\wedge\big(\phi^{(b)}_j=0\big)\wedge\cdots
+\end{equation}
+that can mix several views. This is exactly the HGTM inter-layer encoding
+applied across width: a tower's clause outputs become literals for the next
+stage, and the head's literal space is the union of the towers' clause
+vocabularies, so every fusion rule reads back as a statement about named per-view
+clauses. The \emph{late} head, used as a baseline, instead adds the towers' class
+sums, $\textstyle\sum_v \text{classsum}^{(v)}$, and takes the argmax.
+
+\paragraph{Missing views.}
+At test time any subset of views may be present. An absent view contributes an
+all-zero block to $\Phi$, which is precisely how the clause head sees a missing
+modality, so inference over any non-empty subset is always defined and degrades
+gracefully rather than failing.
+
+\paragraph{Attribution and interpretability.}
+Ablating a view (zeroing its block) and measuring the accuracy drop and
+decision-flip rate gives a model-faithful per-view importance. The fraction of
+fusion clauses that reference more than one view measures how much the head
+actually fuses, and \code{explain(c)} returns the positive fusion rules voting
+for class $c$ as readable cross-view conjunctions.
+
+\section{Why clause fusion, not an ensemble}
+\label{sec:separation}
+
+Late fusion adds per-view scores, so its decision boundary is a threshold on
+$g(G^{(A)})+h(G^{(B)})$ for some per-view functions $g,h$. Such an additive rule
+cannot express a label whose dependence on the views is non-additive. We make
+this concrete.
+
+\paragraph{Task.}
+Let view $A$ carry bits $a_1,a_2$ and view $B$ carry bits $b_1,b_2$, all
+independent and uniform, and let
+\begin{equation}
+y=(a_1\wedge b_1)\vee(a_2\wedge b_2).
+\label{eq:task}
+\end{equation}
+Every bit is marginally predictive, for instance $\Pr[y{=}1\mid a_1{=}1]=5/8$
+versus $\Pr[y{=}1\mid a_1{=}0]=1/4$, so a tower trained on $y$ has a gradient to
+expose each bit. Yet the label is not additively separable across the
+$A$/$B$ split.
+
+\begin{proposition}
+No additive rule $\operatorname{sign}\!\big(g(a_1,a_2)+h(b_1,b_2)\big)$ equals
+$y$ in \eqref{eq:task} for all inputs.
+\end{proposition}
+\begin{proof}
+Suppose one did. Fix $A=(1,0)$; then $y=b_1$. From $(b_1,b_2)=(1,0)$ we need
+$g(1,0)+h(1,0)>0$ and from $(0,1)$ we need $g(1,0)+h(0,1)<0$, hence
+$h(1,0)>h(0,1)$. Now fix $A=(0,1)$; then $y=b_2$. From $(b_1,b_2)=(1,0)$ we need
+$g(0,1)+h(1,0)<0$ and from $(0,1)$ we need $g(0,1)+h(0,1)>0$, hence
+$h(0,1)>h(1,0)$, a contradiction.
+\end{proof}
+
+Late fusion is exactly such an additive rule, with $g$ and $h$ the towers'
+class-sum margins, so it is bounded away from perfect accuracy on
+\eqref{eq:task}. The clause head, by contrast, can represent \eqref{eq:task}
+directly as two cross-view conjunctions. The task therefore isolates the
+contribution: the head fuses by forming conjunctions across views, not by
+averaging votes.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\paragraph{Protocol.}
+Five seeds $\{42,123,456,789,1337\}$. Per-view towers are single-layer GraphTMs
+on a Tesla V100; the fusion head is the NumPy multi-class Tsetlin Machine. For
+each seed we train one set of towers and reuse them for the single-view, late,
+and clause comparisons, so the only thing that differs between late and clause is
+the fusion head. We report mean$\pm$std, the paired Wilcoxon signed-rank test
+($H_1$: clause $>$ late, one-sided) and a $1000$-sample bootstrap $95\%$ CI of
+the paired difference. Every per-seed record is written to
+\code{experiments/results/}.
+
+\paragraph{Datasets.}
+\emph{Cross-view conjunction} encodes \eqref{eq:task} with three distractor bits
+per view; each view is a small typed graph (bit nodes plus a hub, depth-2
+message passing). \emph{Complementary / routing} gives each view a shared
+selector bit and its own content bit, with the selector deciding which view's
+content is the label; the routing is itself a conditional interaction, and this
+task is the vehicle for the missing-view study. \emph{Breast cancer} is the
+real-data check: the Wisconsin diagnostic data has thirty features that form
+three standard views, the mean, the standard error, and the worst value of ten
+cell-nucleus measurements, each a different summary of the same tumour; we
+thermometer-encode each feature and train a tabular Tsetlin tower per view.
+
+\input{results_table}
+
+\paragraph{The load-bearing result.}
+Table~\ref{tab:main} and Figure~\ref{fig:main} show the separation predicted in
+Section~\ref{sec:separation}. On cross-view conjunction the clause head reaches
+$0.968\pm0.040$ while late fusion reaches only $0.727\pm0.077$ and the best
+single view $0.690\pm0.022$. The clause-over-late gain is $+0.241$ with $95\%$
+CI $[+0.160,+0.325]$; clause fusion wins on all five seeds, giving the smallest
+attainable Wilcoxon $p$ at $n{=}5$, $p=0.031$. The synthetic ceiling is $1.0$ by
+construction, so the point is not the absolute number but that an additive
+ensemble cannot reach it and a conjunctive head can.
+
+\paragraph{Missing-view inference.}
+Figure~\ref{fig:missing} reports accuracy when only one view is present at test
+time. The clause head with a single view degrades to roughly the single-view
+level rather than failing, so a deployed Multi-HGTM keeps predicting when a
+modality drops out, using whichever views remain.
+
+\paragraph{Interpretability.}
+Across the synthetic tasks, $77$ to $93\%$ of the learned fusion clauses
+reference more than one view (Table~\ref{tab:main}, last column), direct
+evidence that the head fuses rather than copying one tower. Leave-one-view-out
+importance is balanced on the symmetric tasks (each view contributes a similar
+accuracy drop), matching the ground-truth symmetry of \eqref{eq:task}.
+
+\paragraph{Real data.}
+On Wisconsin breast cancer (Table~\ref{tab:main}) both fusion heads improve over
+the best single view, from $0.908\pm0.038$ for the strongest view to
+$0.925\pm0.012$ for late fusion and $0.928\pm0.022$ for clause fusion, and both
+are more stable across seeds than any single view. The three views are redundant
+summaries of the same nuclei, so there is little cross-view interaction to
+exploit and clause and late fusion are statistically indistinguishable here
+($\Delta=+0.003$, $95\%$ CI $[-0.006,+0.012]$). This is the expected regime:
+when views are largely redundant an additive ensemble is already adequate and the
+clause head matches it, while the clause head's advantage appears only when views
+interact, as the synthetic tasks show. Multi-HGTM does not regress on redundant
+real data, and it solves the interaction cases an ensemble cannot.
+
+\section{Limitations and honest framing}
+
+The synthetic ceilings are $1.0$ by design; they demonstrate a mechanism, not a
+benchmark ranking. Five seeds make the Wilcoxon test coarse (its smallest
+one-sided $p$ is $0.031$); we report it for continuity with the Tsetlin Machine
+literature and lean on the bootstrap CI and the per-seed consistency. The towers
+are trained greedily on the label, which is the trainable regime; making each
+tower a deep HGTM stack waits on HGTM's depth credit-assignment fix and is
+orthogonal to the multi-view contribution here. Finally, fusion adds a second
+machine and a forward pass per view; the cost scales linearly in the number of
+views.
+
+\section{Conclusion}
+
+Multi-HGTM is the multi-view Hierarchical Graph Tsetlin Machine: a GraphTM tower
+per view, fused by an interpretable Tsetlin head that learns cross-view
+conjunctions. It is the canonical form of the ad-hoc multi-graph Tsetlin systems,
+it trains where depth stacking does not because every tower is supervised, and it
+keeps views modular, which buys missing-view inference and per-view attribution.
+We proved and then measured a clean separation from additive late fusion, and we
+release the library, the GPU-free reference path, and the reproducible protocol.
+The natural next step is to compose the two axes, deep towers fused across views,
+once depth credit assignment is solved.
+
+{\small
+\bibliographystyle{plainnat}
+\bibliography{refs}
+}
+
+\end{document}

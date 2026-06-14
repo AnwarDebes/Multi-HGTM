@@ -1,0 +1,36 @@
+\begin{table*}[t]
+\centering
+\caption{Multi-HGTM over five seeds. Clause fusion is the proposed head; late
+fusion is the tower-identical additive ensemble baseline; best single view is
+the strongest individual tower. $\Delta$ is the mean clause$-$late difference and
+$p$ the one-sided paired Wilcoxon ($H_1$: clause $>$ late). The last column is
+the fraction of fusion clauses that reference more than one view.}
+\label{tab:main}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Task & Best single view & Late fusion & Clause fusion (ours) & $\Delta$ & Wilcoxon $p$ & x-view frac. \\
+\midrule
+Cross-view conjunction & $0.690\pm0.022$ & $0.727\pm0.077$ & $\mathbf{0.968\pm0.040}$ & $+0.241$ & $0.031$ & $0.85$ \\
+Complementary / routing & $0.728\pm0.059$ & $0.746\pm0.135$ & $\mathbf{1.000\pm0.000}$ & $+0.254$ & $0.031$ & $0.93$ \\
+Breast cancer (3 views) & $0.908\pm0.038$ & $0.925\pm0.012$ & $\mathbf{0.928\pm0.022}$ & $+0.003$ & $0.233$ & $1.00$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/main_results.png}
+\caption{Single view vs late fusion vs clause fusion (5 seeds, error bars are
+std). Clause fusion is the only method that solves the cross-view interaction.}
+\label{fig:main}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/missing_view.png}
+\caption{Missing-view inference. With a single view at test time the clause head
+degrades to about the single-view level instead of failing; the dashed line is
+the all-views clause accuracy.}
+\label{fig:missing}
+\end{figure}
