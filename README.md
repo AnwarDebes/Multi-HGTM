@@ -12,6 +12,8 @@
 
 <b>One Graph Tsetlin Machine tower per view, fused by an interpretable head that learns cross-view conjunctions.</b>
 
+<p>▶ <a href="https://anwardebes.github.io/shorts/#fusion">Watch it in 44 seconds</a></p>
+
 </div>
 
 **Multi-View Hierarchical Graph Tsetlin Machine.** One Graph Tsetlin Machine
